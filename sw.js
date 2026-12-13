@@ -1,6 +1,6 @@
 // Offline-Cache: App-Dateien werden beim ersten Besuch gespeichert.
 // Bei Änderungen an der App VERSION erhöhen, damit iPads die neue Version laden.
-const VERSION = 'handschrift-v2';
+const VERSION = 'handschrift-v3';
 const FILES = [
   './', 'index.html', 'manifest.webmanifest', 'app.css',
   'app.js', 'capture.js', 'charset.js', 'ink.js', 'layout.js', 'overview.js',

@@ -61,6 +61,8 @@ export function initWrite(onOpenChar) {
   const ta = $('#w-text');
   ta.value = state.text;
   ta.addEventListener('input', () => { state.text = ta.value; saveText(); relayoutSoon(); });
+  $('#w-table').onclick = () => insertTable(ta);
+  $('#w-prompt').onclick = copyPrompt;
   $('#w-png-all').onclick = exportAllPng;
   $('#w-pdf').onclick = exportPdf;
   $('#w-settings-toggle').onclick = () => document.body.classList.toggle('settings-open');
@@ -69,6 +71,38 @@ export function initWrite(onOpenChar) {
   on('glyphs', () => relayoutSoon());
   on('settings', () => { buildSettings(); relayoutSoon(); });
   window.addEventListener('resize', debounce(() => { if (!$('#view-write').hidden) markAllDirty(); }, 250));
+}
+
+const TABLE_SAMPLE = '| Spalte 1 | Spalte 2 | Spalte 3 |\n| Text | Text | Text |\n| Text | Text | Text |';
+
+const CLAUDE_PROMPT = `Gib mir das Ergebnis in einem einzigen Codeblock als reinen Text, den ich in meine Handschrift-App einfüge. Regeln:
+- Keine Markdown-Formatierung (keine Sternchen, keine #, keine Aufzählungspunkte), keine Emojis.
+- Jeder Absatz steht in einer Zeile ohne eigene Umbrüche, zwischen Absätzen eine Leerzeile.
+- Tabellen so schreiben: jede Tabellenzeile in einer eigenen Zeile, Zellen mit | getrennt, auch am Anfang und am Ende ein |. Beispiel:
+| Name | Alter | Stadt |
+| Anna | 14 | Unna |
+- Höchstens 4 Spalten und kurze Zellentexte. Das Zeichen | nur für Tabellen verwenden.
+
+Meine Aufgabe: `;
+
+/** Fügt an der Cursorposition eine Beispieltabelle als eigene Zeilen ein. */
+function insertTable(ta) {
+  const before = ta.value.slice(0, ta.selectionStart), after = ta.value.slice(ta.selectionEnd);
+  const text = (before && !before.endsWith('\n') ? '\n' : '') + TABLE_SAMPLE + (after.startsWith('\n') ? '' : '\n');
+  ta.value = before + text + after;
+  ta.selectionStart = ta.selectionEnd = before.length + text.length;
+  ta.dispatchEvent(new Event('input'));
+}
+
+async function copyPrompt() {
+  try {
+    await navigator.clipboard.writeText(CLAUDE_PROMPT);
+    toast('Befehl kopiert – bei Claude einfügen und deine Aufgabe dahinter schreiben', 3500);
+  } catch { // ohne HTTPS gibt es keinen Zugriff auf die Zwischenablage
+    const area = el('textarea', { class: 'prompt-text', readonly: true, rows: 10 }, CLAUDE_PROMPT);
+    area.addEventListener('focus', () => area.select());
+    await dialog({ title: 'Befehl für Claude', text: 'Text antippen, kopieren und bei Claude einfügen:', body: area });
+  }
 }
 
 export function onShowWrite() {

@@ -28,20 +28,39 @@ const isPunct = c => /[.,;:!?)\]“'–…]/.test(c);
 // Ersatz-Bindestrich, falls "-" noch nicht erfasst ist (nur für automatische Trennung)
 const SYNTH_HYPHEN = { strokes: [[[0, -0.42, 0.5], [0.12, -0.425, 0.55], [0.24, -0.43, 0.55], [0.34, -0.435, 0.5]]] };
 
-/** Zerlegt eingefügten Text in Absätze aus Wörtern. Leere Zeilen bleiben erhalten. */
-export function parseParagraphs(text) {
-  return normalizeText(text).split('\n').map(line => {
-    const words = [];
-    let open = '';
-    for (const tok of line.split(' ').filter(Boolean)) {
-      if (OPENING_ONLY.test(tok)) { open += (open ? NBSP : '') + tok; continue; }
-      if (words.length && !open && CLOSING_ONLY.test(tok)) { words[words.length - 1] += NBSP + tok; continue; }
-      words.push(open ? open + NBSP + tok : tok);
-      open = '';
-    }
-    if (open) words.push(open);
-    return words;
-  });
+/**
+ * Tabellen: Zeilen der Form "| A | B |". Der Rahmen liegt zwischen den Zeichenzonen zweier
+ * Schreibzeilen (desc < border < 1 - asc), damit Linien nie durch die Schrift laufen.
+ */
+const TABLE = { border: 0.32, minScale: 0.6 };
+const TABLE_ROW = /^\s*\|.*\|\s*$/;
+const SEPARATOR_CELL = /^:?(-{2,}|-*–[-–]*):?$/; // Markdown-Trennzeile |---|---|
+
+/** Zerlegt eingefügten Text in Absätze ({ words }) und Tabellen ({ rows: [[wörter je Zelle]] }). */
+export function parseBlocks(text) {
+  const blocks = [];
+  let table = null;
+  for (const line of normalizeText(text).split('\n')) {
+    if (!TABLE_ROW.test(line)) { table = null; blocks.push({ words: splitWords(line) }); continue; }
+    if (!table) { table = { rows: [] }; blocks.push(table); }
+    const cells = line.trim().slice(1, -1).split('|').map(c => c.replace(/<br\s*\/?>/gi, ' ').trim());
+    if (!cells.every(c => SEPARATOR_CELL.test(c))) table.rows.push(cells.map(splitWords));
+  }
+  return blocks.filter(b => !b.rows || b.rows.length);
+}
+
+/** Zerlegt eine Textzeile in Wörter; einzeln stehende Satzzeichen bleiben am Nachbarwort. */
+function splitWords(line) {
+  const words = [];
+  let open = '';
+  for (const tok of line.split(' ').filter(Boolean)) {
+    if (OPENING_ONLY.test(tok)) { open += (open ? NBSP : '') + tok; continue; }
+    if (words.length && !open && CLOSING_ONLY.test(tok)) { words[words.length - 1] += NBSP + tok; continue; }
+    words.push(open ? open + NBSP + tok : tok);
+    open = '';
+  }
+  if (open) words.push(open);
+  return words;
 }
 
 /** Mögliche Trennstellen eines Wortes: {i, hyphen} – i = Index des ersten Zeichens danach. */
@@ -110,6 +129,7 @@ function makeContext(glyphs, settings, template) {
     descMax: (LIMITS.desc - LIMITS.drift) * Leff - pad,
     left: template.left + pad,
     lineWidth: template.right - template.left - LIMITS.xJitter - 2 * pad,
+    pad, strokeWidth: settings.strokeWidth || 0,
     cache: new Map(),
     missing: new Map(),
   };
@@ -248,6 +268,110 @@ function breakParagraph(words, pIdx, ctx) {
   return lines;
 }
 
+/** Breiten einer Zelle: alles in einer Zeile (full) und längstes Wort (word). */
+function measureCell(words, id, ctx) {
+  if (!words.length) return { full: 0, word: 0 };
+  const line = breakParagraph(words, id, { ...ctx, lineWidth: Infinity })[0];
+  return { full: line.width, word: Math.max(...line.parts.map(p => p.shaped.width)) };
+}
+
+/**
+ * Setzt eine Tabelle: Spaltenbreiten nach Inhalt, Umbruch innerhalb der Zellen.
+ * Passt die Tabelle nicht, wird ihre Schrift bis auf TABLE.minScale verkleinert.
+ * Rückgabe: Schreibzeilen; jede enthält die Zelltexte, die auf dieser Zeile stehen.
+ */
+function layoutTable(rows, pIdx, base, template) {
+  const nCols = Math.max(...rows.map(r => r.length));
+  const hw = base.strokeWidth / 2;
+  const cellId = (r, c) => `t${pIdx}/${r}/${c}`;
+  const avail = template.right - template.left - base.strokeWidth;
+
+  const prepare = scale => {
+    const ctx = {
+      ...base, s: base.s * scale, letterGap: base.letterGap * scale, wordSpace: base.wordSpace * scale,
+      hyphenMode: base.hyphenMode === 'max' ? 'max' : 'min', cache: new Map(),
+    };
+    const inset = Math.max(0.8, 0.25 * ctx.s) + hw + base.pad; // Abstand Linie–Schrift
+    const extra = 2 * inset + LIMITS.xJitter + 0.01;
+    const full = Array(nCols).fill(ctx.s), word = Array(nCols).fill(ctx.s);
+    rows.forEach((row, r) => row.forEach((words, c) => {
+      const m = measureCell(words, cellId(r, c), ctx);
+      full[c] = Math.max(full[c], m.full);
+      word[c] = Math.max(word[c], m.word);
+    }));
+    return { ctx, inset, extra, full, word };
+  };
+  const sum = a => a.reduce((x, y) => x + y, 0);
+
+  let scale = 1, t = prepare(1);
+  for (let i = 0; i < 4 && sum(t.word) + nCols * t.extra > avail && scale > TABLE.minScale; i++) {
+    scale = Math.max(TABLE.minScale, scale * Math.min(0.95, Math.max(0.1, avail - nCols * t.extra) / sum(t.word)));
+    t = prepare(scale);
+  }
+  const { ctx, inset, extra, full, word } = t;
+  const room = Math.max(avail - nCols * extra, nCols * 0.5);
+  let inner;
+  if (sum(full) <= room) inner = full;
+  else if (sum(word) <= room) {
+    // Jedes Wort passt: Restbreite nach Bedarf verteilen
+    const rest = room - sum(word), want = sum(full) - sum(word);
+    inner = word.map((w, c) => w + rest * (full[c] - w) / want);
+  } else {
+    // Schmale Spalten behalten ihre Breite, die übrigen teilen sich den Rest
+    inner = Array(nCols).fill(0);
+    let left = room, open = word.map((_, c) => c);
+    for (;;) {
+      const share = left / open.length;
+      const small = open.filter(c => word[c] <= share);
+      if (!small.length || small.length === open.length) { for (const c of open) inner[c] = share; break; }
+      for (const c of small) { inner[c] = word[c]; left -= word[c]; }
+      open = open.filter(c => !small.includes(c));
+    }
+  }
+
+  const xs = [template.left + hw];
+  for (const w of inner) xs.push(xs[xs.length - 1] + w + extra);
+
+  const lines = [];
+  rows.forEach((row, r) => {
+    const cells = inner.map((w, c) => {
+      const cellCtx = { ...ctx, left: xs[c] + inset, lineWidth: w + 0.005 };
+      const words = row[c] || [];
+      return { cellCtx, lines: words.length ? breakParagraph(words, cellId(r, c), cellCtx) : [] };
+    });
+    const n = Math.max(1, ...cells.map(c => c.lines.length));
+    for (let i = 0; i < n; i++) {
+      lines.push({
+        table: { xs, strokeWidth: base.strokeWidth }, row: r, rowLine: i, rowN: n,
+        cells: cells.map((c, ci) => c.lines[i] && { line: c.lines[i], ctx: c.cellCtx, ci }).filter(Boolean),
+      });
+    }
+  });
+  return lines;
+}
+
+/** Gerade Tabellenlinien einer Seite: [[x1, y1, x2, y2], …] in mm. */
+function tableRules(lines, template) {
+  const out = [];
+  const below = TABLE.border * template.Leff, above = (1 - TABLE.border) * template.Leff;
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].table) continue;
+    const { pi, table: { xs, strokeWidth } } = lines[i];
+    const x1 = xs[0] - strokeWidth / 2, x2 = xs[xs.length - 1] + strokeWidth / 2;
+    const top = template.baselines[i] - above;
+    out.push([x1, top, x2, top]);
+    let bottom = top;
+    for (; i < lines.length && lines[i].pi === pi; i++) {
+      const next = lines[i + 1];
+      bottom = template.baselines[i] + below;
+      if (!next || next.pi !== pi || next.row !== lines[i].row) out.push([x1, bottom, x2, bottom]);
+    }
+    i--;
+    for (const x of xs) out.push([x, top, x, bottom]);
+  }
+  return out;
+}
+
 /** Legt x-Positionen, leichten Zeilenanstieg und Startversatz einer Zeile fest. */
 function composeLine(line, seed, ctx) {
   const R = rng(seed);
@@ -266,16 +390,23 @@ function composeLine(line, seed, ctx) {
 /**
  * Hauptfunktion.
  * template: { Leff, left, right, baselines: [y in mm] }
- * Rückgabe: { pages: [{ lines: [{ baseline, x0, slope, glyphs }] }], missing: [[zeichen, anzahl]] }
+ * Rückgabe: { pages: [{ lines: [{ baseline, x0, slope, glyphs }], rules: [[x1, y1, x2, y2]] }], missing: [[zeichen, anzahl]] }
  */
 export function layoutText(text, glyphs, settings, template) {
   const ctx = makeContext(glyphs, settings, template);
-  const paras = parseParagraphs(text).map((words, pi) => {
+  const blocks = parseBlocks(text);
+  if (blocks.some(b => b.rows)) {
+    // Platz für die halbe Strichdicke der Tabellenlinien lassen, auch im Text direkt darüber und darunter
+    ctx.ascMax -= ctx.strokeWidth / 2;
+    ctx.descMax -= ctx.strokeWidth / 2;
+  }
+  const paras = blocks.map(({ words, rows }, pi) => {
+    if (rows) return { table: true, lines: layoutTable(rows, pi, ctx, template) };
     if (!words.length) return { blank: true, lines: [{ blank: true }] };
     return { lines: breakParagraph(words, pi, ctx), text: words.join(' ') };
   });
   paras.forEach((p, i) => {
-    if (p.blank || p.lines.length !== 1) return;
+    if (p.blank || p.table || p.lines.length !== 1) return;
     const next = paras.slice(i + 1).find(q => !q.blank);
     p.heading = !!next && p.text.length <= 70 && !/[.,;]$/.test(p.text);
   });
@@ -297,7 +428,11 @@ export function layoutText(text, glyphs, settings, template) {
           // Überschrift nie allein am Seitenende: mit mindestens 2 Zeilen des Folgeabsatzes
           let j = i + 1, blanks = 0;
           while (j < flat.length && flat[j].blank) { blanks++; j++; }
-          const need = 1 + blanks + (j < flat.length ? Math.min(2, flat[j].pn) : 0);
+          const need = 1 + blanks + (j < flat.length ? (flat[j].table ? rowNeed(flat, j) : Math.min(2, flat[j].pn)) : 0);
+          if (rem < need && need <= slots) newPage();
+        } else if (L.table) {
+          // Tabellenzeilen nie durchschneiden, Kopfzeile nicht allein unten
+          const need = L.rowLine === 0 ? rowNeed(flat, i) : 0;
           if (rem < need && need <= slots) newPage();
         } else if (L.li === 0 && L.pn > 1 && rem === 1) {
           newPage(); // erste Absatzzeile nicht allein unten
@@ -316,10 +451,19 @@ export function layoutText(text, glyphs, settings, template) {
     lines: lines.map((L, j) => {
       lineNo++;
       if (L.blank) return null;
-      return { baseline: template.baselines[j], ...composeLine(L, hash(ctx.seed, 'line', L.pi, L.li), ctx) };
-    }).filter(Boolean),
+      const baseline = template.baselines[j];
+      if (L.table) return L.cells.map(c => ({ baseline, ...composeLine(c.line, hash(ctx.seed, 'line', L.pi, L.li, c.ci), c.ctx) }));
+      return { baseline, ...composeLine(L, hash(ctx.seed, 'line', L.pi, L.li), ctx) };
+    }).flat().filter(Boolean),
+    rules: tableRules(lines, template),
   }));
   return { pages: outPages, missing: [...ctx.missing.entries()], lineCount: lineNo, fontSizeMM: ctx.s };
+}
+
+/** Platzbedarf (in Schreibzeilen) ab Tabellenzeile i: die Zeile selbst, beim Tabellenkopf plus die nächste. */
+function rowNeed(flat, i) {
+  const n = flat[i].rowN, next = flat[i + n];
+  return flat[i].row === 0 && next && next.pi === flat[i].pi ? n + next.rowN : n;
 }
 
 /** Absolute Seitenkoordinaten eines Punktes einer platzierten Glyphe. */

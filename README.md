@@ -36,5 +36,15 @@ Einschränkungen von Variante B (kein HTTPS): keine Offline-Nutzung, und statt �
 
 **Wichtig:** Die Daten gehören zur Adresse. GitHub-Pages-Version, lokale Version und die Home-Bildschirm-App haben jeweils eigene Speicher. Zum Umziehen: *Übersicht → Backup exportieren* und dort *Backup importieren*.
 
+## Tabellen
+Jede Tabellenzeile steht in einer eigenen Textzeile, die Zellen sind mit `|` getrennt:
+
+```
+| Name | Alter | Stadt |
+| Anna | 14 | Unna |
+```
+
+Markdown-Trennzeilen (`|---|---|`) werden ignoriert. Unter *Schreiben → Befehl für Claude* gibt es einen fertigen Satz, mit dem Claude Texte und Tabellen passend ausgibt.
+
 ## Updates veröffentlichen
-Nach Änderungen an Dateien in `sw.js` die Zeile `const VERSION = 'handschrift-v2'` hochzählen, damit iPads die neue Version laden.
+Nach Änderungen an Dateien in `sw.js` die Zeile `const VERSION = 'handschrift-v3'` hochzählen, damit iPads die neue Version laden.

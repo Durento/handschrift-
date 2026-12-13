@@ -17,6 +17,9 @@ export function drawPage(be, tpl, page, settings, { k, preview = false } = {}) {
     for (const y of tpl.guides) be.line(tpl.box ? tpl.box.x : 0, y, tpl.box ? tpl.box.x + tpl.box.w : W, y, 0.25, 'rgba(40,120,255,0.55)', true);
   }
 
+  // Tabellen: gerade Linien in Tintenfarbe und Strichdicke der Schrift
+  for (const [x1, y1, x2, y2] of page.rules || []) be.line(x1, y1, x2, y2, settings.strokeWidth, settings.inkColor);
+
   const size = settings.strokeWidth * k;
   const thinning = settings.thinning;
   for (const line of page.lines) {
